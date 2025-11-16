@@ -2,12 +2,13 @@ import csv
 import requests
 from collections import defaultdict
 import re
+import streamlit as st
 
 # -------------------------
-# Config
+# Config (can be overridden in sidebar)
 # -------------------------
-USER_NAME = "deeto"
-LEAGUE_ID = "1198349876597891072"
+DEFAULT_USER_NAME = "deeto"
+DEFAULT_LEAGUE_ID = "1198349876597891072"
 CSV_FILE = "dynasty_rankings.csv"
 
 # -------------------------
@@ -48,19 +49,9 @@ def load_fp_csv(file_path):
 # Normalize names for matching
 # -------------------------
 def normalize(name):
-    """
-    Normalize player names for matching.
-    - Lowercase
-    - Remove punctuation
-    - Remove common suffixes (Jr, Sr, II, III, IV, V)
-    - Remove extra spaces
-    """
     name = name.lower()
-    # Remove punctuation
     name = re.sub(r"[.'-]", " ", name)
-    # Remove suffixes like jr, sr, ii, iii, iv, v (word boundaries)
     name = re.sub(r"\b(jr|sr|ii|iii|iv|v)\b", "", name)
-    # Clean up multiple spaces
     name = " ".join(name.split())
     return name
 
@@ -98,16 +89,18 @@ def get_player_info(pid, players, rankings):
     return name, pos, 9999, pos, 9999  # fallback
 
 # -------------------------
-# Main
+# Build outputs (returns string)
 # -------------------------
-def main():
-    print("Loading FantasyPros rankings CSV...")
+def generate_output(user_name, league_id):
+    output_lines = []
+
+    output_lines.append("Loading FantasyPros rankings CSV...")
     fp_rankings = load_fp_csv(CSV_FILE)
 
-    print("Fetching Sleeper data...")
-    user_id = get_user_id(USER_NAME)
+    output_lines.append("Fetching Sleeper data...")
+    user_id = get_user_id(user_name)
     players = get_all_players()
-    rosters = get_rosters(LEAGUE_ID)
+    rosters = get_rosters(league_id)
     my_team = next(r for r in rosters if r["owner_id"] == user_id)
 
     starters = [pid for pid in my_team["starters"] if pid != "0"]
@@ -122,81 +115,56 @@ def main():
         name, sleeper_pos, overall, csv_pos, csv_pos_rank = get_player_info(pid, players, fp_rankings)
         starter_list.append((slot, name, sleeper_pos, overall, csv_pos, csv_pos_rank))
 
-    # -------------------------
     # Group ALL players by position (avoid duplicates)
-    # -------------------------
     position_groups = defaultdict(list)
-    added_players = set()  # track normalized names to prevent duplicates
+    added_players = set()
 
-    # Starters
     for slot, name, sleeper_pos, overall, csv_pos, csv_pos_rank in starter_list:
         key = normalize(name)
         if key not in added_players:
             position_groups[csv_pos].append((name, overall, csv_pos, csv_pos_rank))
             added_players.add(key)
 
-    # Bench
-    for pid in bench:
-        name, sleeper_pos, overall, csv_pos, csv_pos_rank = get_player_info(pid, players, fp_rankings)
-        key = normalize(name)
-        if key not in added_players:
-            position_groups[csv_pos].append((name, overall, csv_pos, csv_pos_rank))
-            added_players.add(key)
+    for group, pid_list in [("Bench", bench), ("IR", ir), ("Taxi", taxi)]:
+        for pid in pid_list:
+            name, sleeper_pos, overall, csv_pos, csv_pos_rank = get_player_info(pid, players, fp_rankings)
+            key = normalize(name)
+            if key not in added_players:
+                position_groups[csv_pos].append((name, overall, csv_pos, csv_pos_rank))
+                added_players.add(key)
 
-    # IR
-    for pid in ir:
-        name, sleeper_pos, overall, csv_pos, csv_pos_rank = get_player_info(pid, players, fp_rankings)
-        key = normalize(name)
-        if key not in added_players:
-            position_groups[csv_pos].append((name, overall, csv_pos, csv_pos_rank))
-            added_players.add(key)
-
-    # Taxi
-    for pid in taxi:
-        name, sleeper_pos, overall, csv_pos, csv_pos_rank = get_player_info(pid, players, fp_rankings)
-        key = normalize(name)
-        if key not in added_players:
-            position_groups[csv_pos].append((name, overall, csv_pos, csv_pos_rank))
-            added_players.add(key)
-
-    # Sort by fantasypros overall rank
+    # Sort by overall rank
     for pos in position_groups:
         position_groups[pos].sort(key=lambda x: x[1])
 
     # -------------------------
-    # OUTPUT
+    # BY POSITION (Clean Format)
     # -------------------------
-    print("\n====================")
-    print("BY POSITION (Clean Format)")
-    print("====================")
+    output_lines.append("\n====================")
+    output_lines.append("BY POSITION (Clean Format)")
+    output_lines.append("====================")
 
     top_rb_count = 2
     top_wr_count = 3
     top_te_count = 1
 
-    # Track top players per position to exclude for Flex
     top_rb = position_groups["RB"][:top_rb_count] if "RB" in position_groups else []
     top_wr = position_groups["WR"][:top_wr_count] if "WR" in position_groups else []
     top_te = position_groups["TE"][:top_te_count] if "TE" in position_groups else []
 
-    # Current output
     for pos in ["QB", "RB", "WR", "TE"]:
         if pos not in position_groups:
             continue
-
-        print(f"\n--- {pos} ---")
+        output_lines.append(f"\n--- {pos} ---")
         counter = 1
-
         for name, overall, csv_pos, csv_pos_rank in position_groups[pos]:
-            print(f"{pos}{counter} {name} {csv_pos}{csv_pos_rank} #{overall}")
+            output_lines.append(f"{pos}{counter} {name} {csv_pos}{csv_pos_rank} #{overall}")
             counter += 1
 
     # -------------------------
     # FLEX OUTPUT
     # -------------------------
     flex_candidates = []
-
-    # Combine RB, WR, TE excluding the top starters
     if "RB" in position_groups:
         flex_candidates.extend(position_groups["RB"][top_rb_count:])
     if "WR" in position_groups:
@@ -204,25 +172,23 @@ def main():
     if "TE" in position_groups:
         flex_candidates.extend(position_groups["TE"][top_te_count:])
 
-    # Sort by overall rank
     flex_candidates.sort(key=lambda x: x[1])
 
-    print("\n--- FLEX ---")
+    output_lines.append("\n--- FLEX ---")
     flex_counter = 1
     for name, overall, csv_pos, csv_pos_rank in flex_candidates:
-        print(f"FLEX{flex_counter} {name} {csv_pos}{csv_pos_rank} #{overall}")
+        output_lines.append(f"FLEX{flex_counter} {name} {csv_pos}{csv_pos_rank} #{overall}")
         flex_counter += 1
 
     # -------------------------
     # DEPTH CHART VISUALIZATION
     # -------------------------
-    print("\n====================")
-    print("DEPTH CHART")
-    print("====================")
-    print(f"{'Position':<8} {'Starter':<25} {'Flex Eligible'}")
-    print("-" * 60)
+    output_lines.append("\n====================")
+    output_lines.append("DEPTH CHART")
+    output_lines.append("====================")
+    output_lines.append(f"{'Position':<8} {'Starter':<25} {'Flex Eligible'}")
+    output_lines.append("-" * 60)
 
-    # Starter slots
     slots = [
         ("QB", position_groups.get("QB", [])),
         ("RB", position_groups.get("RB", [])[:top_rb_count]),
@@ -230,19 +196,35 @@ def main():
         ("TE", position_groups.get("TE", [])[:top_te_count])
     ]
 
-    # FLEX candidates by position
     flex_dict = defaultdict(list)
     for name, overall, csv_pos, csv_pos_rank in flex_candidates:
         flex_dict[csv_pos].append(f"{name} #{overall}")
 
-    # Print depth chart rows
     for pos, starters in slots:
         for idx, (name, overall, csv_pos, csv_pos_rank) in enumerate(starters, start=1):
             starter_slot = f"{pos}{idx}" if pos != "QB" else pos
             flex_display = ", ".join(flex_dict[pos])
-            print(f"{starter_slot:<8} {name} #{overall:<22} {flex_display}")
+            output_lines.append(f"{starter_slot:<8} {name} #{overall:<22} {flex_display}")
 
-    print("\nDone.")
+    return "\n".join(output_lines)
+
+# -------------------------
+# Streamlit App
+# -------------------------
+def main():
+    st.title("Dynasty Fantasy Lineup Viewer")
+
+    # Sidebar inputs
+    user_name = st.sidebar.text_input("Sleeper Username", DEFAULT_USER_NAME)
+    league_id = st.sidebar.text_input("League ID", DEFAULT_LEAGUE_ID)
+
+    if st.sidebar.button("Load Team"):
+        with st.spinner("Fetching data..."):
+            try:
+                output_text = generate_output(user_name, league_id)
+                st.code(output_text)
+            except Exception as e:
+                st.error(f"Error: {e}")
 
 if __name__ == "__main__":
     main()
